@@ -1,207 +1,260 @@
 package io.github.surfdevops.surfapikit.features.group
 
-import kotlinx.serialization.SerialName
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.math.roundToInt
 
 /*
- * Grupo de Recarga / Plano Família (spec-mobile `v1/grupos/...`).
+ * Grupo de Recarga / Plano Família: rotas `spec-mobile/v1/grupos/...`.
  *
- * PROVISÓRIO: as rotas e os nomes de campo seguem as SUGESTÕES do documento
- * "Recarga Grupo/Família — Comunicação entre Aplicações" (seção "App: telas e APIs do
- * spec-mobile"). O backend fecha o Swagger no "Dia 1–2"; quando sair, ajuste só este pacote.
- * Valores monetários vêm em centavos, como no catálogo (`vlPlano`). Totais, quantidades e
- * valores são sempre calculados pelo backend; o app só exibe.
+ * Os formatos seguem as rotas reais do spec-mobile (módulo `grupos`, branch
+ * `feature/grupo-familia-rotas-app`, de 01/12/2026) e o documento "Recarga Grupo/Família —
+ * Comunicação entre Aplicações".
+ *
+ * Regras que valem para todo o pacote:
+ *  - toda rota recebe o `msisdn` de quem chama (o número da sessão). É por ele que o spec-mobile
+ *    decide se a pessoa é titular ou integrante;
+ *  - o id do grupo é o `coGrupo` (numérico) e o plano é o `coPlano` do catálogo;
+ *  - valores vêm em REAIS (`Double`), como o combo-chips devolve. Use [toCents] para exibir;
+ *  - total, economia e quantidades são calculados no backend: o app só exibe.
  */
+
+/** Aceita número ou texto no JSON e devolve texto (o combo-chips manda `msisdn` como número). */
+internal object FlexibleStringSerializer : KSerializer<String> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("FlexibleString", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(value)
+    override fun deserialize(decoder: Decoder): String =
+        (decoder as? JsonDecoder)?.decodeJsonElement()?.let { (it as? JsonPrimitive)?.content }
+            ?: decoder.decodeString()
+}
+
+/** Reais → centavos, para os formatadores do app. */
+fun Double?.toCents(): Int? = this?.let { (it * 100).roundToInt() }
 
 @Serializable
 enum class GroupType { GRUPO, FAMILIA }
 
-/** Papel de quem consulta: o administrador gerencia; o integrante só vê e pode sair. */
+/** Papel de quem consulta: o titular gerencia; o integrante só vê a própria linha e pode sair (E4, E12). */
 @Serializable
-enum class GroupRole { ADMINISTRADOR, INTEGRANTE }
+enum class GroupRole { TITULAR, INTEGRANTE }
 
-@Serializable
-enum class GroupRecurrenceStatus {
-    ATIVA,
-    INATIVA,
-
-    /** Cobrança recusada até esgotar as tentativas: volta a valer com a troca de cartão. */
-    PAUSADA,
-}
-
-@Serializable
-data class GroupCard(
-    val cardId: String,
-    val bandeira: String? = null,
-    val final: String,
-    /** "MM/AA". */
-    val validade: String? = null,
-)
-
+/**
+ * Resumo da programada do grupo, como o recurrence-engine devolve.
+ * [status] vem cru do motor (ex.: ACTIVE, PAUSED, SUSPENDED, CANCELLED).
+ */
 @Serializable
 data class GroupRecurrence(
-    val status: GroupRecurrenceStatus,
-    /** ISO-8601 (yyyy-MM-dd). */
-    val dtProximaRecarga: String? = null,
-    /** Dia fixo do mês da renovação (R4). */
-    val diaRecarga: Int? = null,
-    val cartao: GroupCard? = null,
-)
+    val status: String,
+    val proximaRecarga: String? = null,
+    /** Dia fixo do mês (E20). */
+    val diaCobranca: Int? = null,
+    val tentativas: Int = 0,
+    /** Só em `GET :id/recorrencia`: id do cartão. */
+    val cartao: String? = null,
+) {
+    val isActive: Boolean get() = status.uppercase() in setOf("ACTIVE", "ATIVA")
+    /** Cobrança recusada até esgotar as tentativas: volta a valer com a troca de cartão (CT8). */
+    val isPaused: Boolean get() = status.uppercase() in setOf("PAUSED", "SUSPENDED", "PAUSADA")
+}
 
-/** Plano que entra na próxima programada (troca agendada, E3). */
+/** Aba "Administrador" de `GET vinculos/:msisdn`. */
 @Serializable
-data class GroupScheduledPlan(
-    val nuPlano: String,
-    val noPlano: String? = null,
-    val qtDado: Int? = null,
-    val vlPlano: Int,
-    val dtVigencia: String? = null,
-)
-
-@Serializable
-data class GroupMember(
-    val msisdn: String,
-    /** Nome do cadastro do cliente; nulo quando a linha nunca acessou o app (E21). */
-    val nome: String? = null,
-    val papel: GroupRole = GroupRole.INTEGRANTE,
-    val nuPlano: String? = null,
-    val noPlano: String? = null,
-    /** Franquia de dados em MB, como no catálogo. */
-    val qtDado: Int? = null,
-    val vlPlano: Int? = null,
-    val novoPlano: GroupScheduledPlan? = null,
-    /** Saída agendada para a próxima programada (remoção ou saída). */
-    val dtSaida: String? = null,
-)
-
-/** Item de `GET v1/grupos/vinculos/:msisdn`. */
-@Serializable
-data class GroupSummary(
-    val id: String,
+data class GroupAdminSummary(
+    @Serializable(with = FlexibleStringSerializer::class) val coGrupo: String,
     val nome: String,
     val tipo: GroupType = GroupType.GRUPO,
-    val papel: GroupRole,
-    val qtIntegrantes: Int,
-    val qtMaxIntegrantes: Int? = null,
-    /** Iniciais para os avatares (o integrante não recebe a lista de membros, E12/E22). */
-    val iniciais: List<String> = emptyList(),
-    val vlTotal: Int? = null,
-    val recorrencia: GroupRecurrence? = null,
+    val quantidadeIntegrantes: Int = 0,
+    val valorTotal: Double? = null,
+    val programada: GroupRecurrence? = null,
+)
+
+@Serializable
+data class GroupPlanRef(
+    val coPlano: Int? = null,
+    val nome: String? = null,
+    val valor: Double? = null,
+)
+
+/** Aba "Integrante" de `GET vinculos/:msisdn`: a própria linha no grupo, sem os outros membros (E12). */
+@Serializable
+data class GroupMemberSummary(
+    @Serializable(with = FlexibleStringSerializer::class) val coGrupo: String,
+    val nome: String,
+    val tipo: GroupType = GroupType.GRUPO,
+    val plano: GroupPlanRef? = null,
+    val proximaRenovacao: String? = null,
 )
 
 @Serializable
 data class GroupLinks(
-    val administrador: List<GroupSummary> = emptyList(),
-    val integrante: List<GroupSummary> = emptyList(),
+    val administrador: List<GroupAdminSummary> = emptyList(),
+    val integrante: List<GroupMemberSummary> = emptyList(),
 )
 
-/** `GET v1/grupos/:id`. Para o integrante, [integrantes] vem vazio (E12/E22). */
+/** Integrante no detalhe do grupo. [nome] vem do cadastro do cliente (E1) e é `null` sem cadastro. */
+@Serializable
+data class GroupMember(
+    @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
+    val nome: String? = null,
+    val titular: Boolean = false,
+    val plano: GroupPlanRef? = null,
+    val planoFamilia: Boolean = false,
+    val dtInclusao: String? = null,
+)
+
+/** Valores para exibição (mesma regra do handler que cobra). */
+@Serializable
+data class GroupValues(
+    val total: Double,
+    val economia: Double = 0.0,
+    val linhasNaFaixa: Int = 0,
+    val valorPorLinhaFaixa: Double? = null,
+)
+
+/**
+ * `GET :id`. Para o titular vêm [integrantes], [valores] e [cartaoProgramada]; para o integrante,
+ * só [minhaLinha] (E12).
+ */
 @Serializable
 data class GroupDetail(
-    val id: String,
+    @Serializable(with = FlexibleStringSerializer::class) val coGrupo: String,
     val nome: String,
     val tipo: GroupType = GroupType.GRUPO,
     val papel: GroupRole,
-    val qtIntegrantes: Int,
-    val qtMaxIntegrantes: Int? = null,
-    val vlTotal: Int? = null,
+    val quantidadeIntegrantes: Int = 0,
+    val programada: GroupRecurrence? = null,
+    val cartaoProgramada: String? = null,
+    val valores: GroupValues? = null,
     val integrantes: List<GroupMember> = emptyList(),
-    val recorrencia: GroupRecurrence? = null,
+    val minhaLinha: GroupMember? = null,
 )
 
-/** `GET v1/grupos/parametros?tipo=`: limite e planos permitidos (CT7). */
+@Serializable
+data class GroupTier(val linhas: Int, val total: Double, val valorPorLinha: Double? = null)
+
+/** R16: na Família, se quem chama pode criar uma (o titular precisa estar no Plano Família 70GB). */
+@Serializable
+data class GroupCreatorCheck(val podeCriar: Boolean = true, val motivo: String? = null)
+
+/** `GET parametros?tipo=`: limite, planos permitidos e faixas (CT7). */
 @Serializable
 data class GroupParameters(
-    val qtMaxIntegrantes: Int,
+    val tipo: GroupType = GroupType.GRUPO,
+    val limiteIntegrantes: Int,
+    /** `nuPlano` do Plano Família. */
+    val planoFamilia: String? = null,
+    /** `nuPlano` dos planos permitidos. O CT7 devolve só o código: nome e valor vêm do catálogo. */
     val planosPermitidos: List<String> = emptyList(),
-    /** Plano sugerido ao criar o grupo sem escolher (E2, em aberto). */
-    val nuPlanoPadrao: String? = null,
+    val faixas: List<GroupTier> = emptyList(),
+    val planosTitularExigidos: List<String> = emptyList(),
+    val titular: GroupCreatorCheck? = null,
 )
 
+/**
+ * `GET elegibilidade/:msisdnIntegrante`. O spec-mobile aproxima pelo combo-chips; limite, status da
+ * linha e plano só são conferidos ao salvar.
+ * [motivo]: `NUMERO_NAO_PERTENCE_A_OPERADORA` ou `JA_EM_OUTRO_GRUPO_DO_TIPO`.
+ */
 @Serializable
-enum class GroupIneligibility {
-    /** Número de outra operadora/MVNO ("Este número não é Fla-Chip"). */
-    OUTRA_MVNO,
-    JA_EM_OUTRO_GRUPO,
-    LINHA_INATIVA,
-    NAO_ENCONTRADO,
+data class GroupEligibility(val elegivel: Boolean, val motivo: String? = null) {
+    companion object {
+        const val OTHER_OPERATOR = "NUMERO_NAO_PERTENCE_A_OPERADORA"
+        const val ALREADY_IN_GROUP = "JA_EM_OUTRO_GRUPO_DO_TIPO"
+    }
 }
 
-/** `GET v1/grupos/elegibilidade/:msisdn` (E7, em aberto). */
+/** Grupo como o combo-chips devolve depois de criar, renomear, incluir ou trocar plano. */
 @Serializable
-data class GroupEligibility(
-    val elegivel: Boolean,
-    val motivo: GroupIneligibility? = null,
-    /** Texto pronto para o usuário. */
-    val mensagem: String? = null,
-    /** Informativo: a linha já tem programada individual (convive com a do grupo, R5). */
-    val temProgramadaIndividual: Boolean = false,
+data class GroupRecord(
+    @Serializable(with = FlexibleStringSerializer::class) val coGrupo: String,
+    val noGrupo: String? = null,
 )
 
 @Serializable
-data class GroupMemberInput(val msisdn: String, val nuPlano: String? = null)
+data class GroupMemberInput(val msisdn: String, val coPlano: Int? = null)
 
+/**
+ * `POST v1/grupos`. [incluirTitular] só vale no Grupo (na Família o titular é sempre integrante).
+ * Plano ausente = plano padrão (Família: Plano Família; Grupo: o permitido mais barato).
+ */
 @Serializable
 data class CreateGroupRequest(
+    val msisdn: String,
+    val tipo: GroupType,
     val nome: String,
-    val tipo: GroupType = GroupType.GRUPO,
-    val incluirTitular: Boolean,
+    val incluirTitular: Boolean? = null,
+    val coPlanoTitular: Int? = null,
     val integrantes: List<GroupMemberInput>,
 )
 
 @Serializable
-data class UpdateGroupRequest(val nome: String)
+data class CallerRequest(val msisdn: String)
 
 @Serializable
-data class UpdateGroupMemberRequest(val nuPlano: String)
-
-/** "Mesmo plano para todos": troca em lote (E2). */
-@Serializable
-data class UpdateGroupMembersRequest(val nuPlano: String)
-
-/** Erro de validação por integrante na criação/inclusão. */
-@Serializable
-data class GroupMemberError(val msisdn: String, val motivo: GroupIneligibility? = null, val mensagem: String)
+data class RenameGroupRequest(val msisdn: String, val nome: String)
 
 @Serializable
-enum class GroupPaymentMethod {
-    @SerialName("CARTAO") CARD,
-    @SerialName("PIX") PIX,
-}
+data class AddGroupMemberRequest(val msisdn: String, val integrante: GroupMemberInput)
+
+/** Troca de plano (um integrante ou todos); vale na próxima programada (E3). */
+@Serializable
+data class ChangeGroupPlanRequest(val msisdn: String, val coPlano: Int)
 
 @Serializable
-data class GroupRechargeItem(val msisdn: String, val nuPlano: String)
+data class GroupRechargeItem(val msisdn: String, val coPlano: Int? = null)
 
-/** `POST v1/grupos/:id/recarga-avulsa`. A avulsa não troca o plano da programada (R2). */
+/**
+ * `POST :id/recarga-avulsa`: só Grupo, só cartão (Q14). Não troca o plano da programada (R2).
+ * Cupom (E8) e PIX ainda não existem no backend.
+ */
 @Serializable
 data class GroupRechargeRequest(
-    val formaPagamento: GroupPaymentMethod,
-    val cardId: String? = null,
+    val msisdn: String,
+    val cardId: String,
     val itens: List<GroupRechargeItem>,
-    val cupom: String? = null,
 )
 
-@Serializable
-data class GroupPix(
-    val qrCode: String,
-    val copiaECola: String,
-    val dtVencimento: String? = null,
-)
-
+/** Resposta da recarga avulsa (vem do combo-chips). Os campos são opcionais até o Swagger fechar. */
 @Serializable
 data class GroupRechargeResult(
-    val paymentId: String,
-    val status: String,
-    val vlTotal: Int? = null,
-    val pix: GroupPix? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val paymentId: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val coPagamento: String? = null,
+    val status: String? = null,
+    val valorTotal: Double? = null,
 )
 
-/** `POST v1/grupos/:id/recorrencia`. O dia é fixo do mês (R4); qual dia está no E20. */
+/**
+ * `POST :id/recorrencia` (E20, mesma regra da individual):
+ *  - sem [diaCobranca]: cobra e recarrega na hora, e hoje vira o dia fixo;
+ *  - com [diaCobranca] (só Grupo): a primeira cobrança fica para esse dia, que vira o dia fixo.
+ * A Família sempre ativa no dia.
+ */
 @Serializable
 data class ActivateGroupRecurrenceRequest(
+    val msisdn: String,
     val cardId: String,
-    val diaRecarga: Int? = null,
+    val diaCobranca: Int? = null,
+    val cobrarAgora: Boolean? = null,
 )
 
+/** Troca o cartão e reativa a programada pausada. [cobrarAgora] = "Trocar cartão e renovar" (E19). */
 @Serializable
-data class ChangeGroupRecurrenceCardRequest(val cardId: String)
+data class ChangeGroupRecurrenceCardRequest(val msisdn: String, val cardId: String, val cobrarAgora: Boolean? = null)
+
+/**
+ * Item de `GET :id/recorrencias-conflitantes`: integrante que já tem programada individual. Só
+ * informativo: a linha entra na programada do grupo mesmo assim e fica com as duas (R5/R14).
+ */
+@Serializable
+data class GroupConflictingRecurrence(
+    @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
+    val strategy_type: String? = null,
+    val status: String? = null,
+)
