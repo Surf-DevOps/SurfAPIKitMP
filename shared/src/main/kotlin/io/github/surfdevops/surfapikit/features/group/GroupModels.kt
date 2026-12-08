@@ -56,6 +56,10 @@ data class GroupRecurrence(
     /** Dia fixo do mês (E20). */
     val diaCobranca: Int? = null,
     val tentativas: Int = 0,
+    /** Cobrança do mês recusada: mostrar "Pagar com PIX" só quando `true` (rota 19). */
+    val podePagarPix: Boolean = false,
+    /** Valor em aberto do mês, em CENTAVOS (diferente dos demais valores, que vêm em reais). */
+    val valorPendente: Int? = null,
     /** Só em `GET :id/recorrencia`: id do cartão. */
     val cartao: String? = null,
 ) {
@@ -78,6 +82,7 @@ data class GroupAdminSummary(
 @Serializable
 data class GroupPlanRef(
     val coPlano: Int? = null,
+    val nuPlano: String? = null,
     val nome: String? = null,
     val valor: Double? = null,
 )
@@ -104,7 +109,10 @@ data class GroupMember(
     @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
     val nome: String? = null,
     val titular: Boolean = false,
+    /** Plano da linha no grupo: o que a programada cobra. */
     val plano: GroupPlanRef? = null,
+    /** Plano atual da linha, fora do grupo. Só informativo. */
+    val planoLinha: GroupPlanRef? = null,
     val planoFamilia: Boolean = false,
     val dtInclusao: String? = null,
 )
@@ -139,19 +147,44 @@ data class GroupDetail(
 @Serializable
 data class GroupTier(val linhas: Int, val total: Double, val valorPorLinha: Double? = null)
 
-/** R16: na Família, se quem chama pode criar uma (o titular precisa estar no Plano Família 70GB). */
+/**
+ * R16: na Família, se quem chama pode criar uma (o titular precisa estar no Plano Família 70GB).
+ * [motivo]: `null`, `PLANO_NAO_VERIFICADO` (pode criar), `PLANO_TITULAR_NAO_ELEGIVEL` ou `PLANO_TITULAR_VENCIDO`.
+ */
 @Serializable
-data class GroupCreatorCheck(val podeCriar: Boolean = true, val motivo: String? = null)
+data class GroupCreatorCheck(val podeCriar: Boolean = true, val motivo: String? = null) {
+    companion object {
+        const val PLAN_NOT_VERIFIED = "PLANO_NAO_VERIFICADO"
+        const val PLAN_NOT_ELIGIBLE = "PLANO_TITULAR_NAO_ELEGIVEL"
+        const val PLAN_EXPIRED = "PLANO_TITULAR_VENCIDO"
+    }
+}
+
+/**
+ * Aceita o plano como objeto `{ coPlano, nuPlano, nome, valor }` (contrato atual do spec-mobile) ou
+ * como o `nuPlano` em texto (formato antigo do CT7), para não quebrar a tela se o backend variar.
+ */
+internal object GroupPlanRefLenientSerializer : KSerializer<GroupPlanRef> {
+    override val descriptor: SerialDescriptor = GroupPlanRef.serializer().descriptor
+    override fun serialize(encoder: Encoder, value: GroupPlanRef) = GroupPlanRef.serializer().serialize(encoder, value)
+    override fun deserialize(decoder: Decoder): GroupPlanRef {
+        val json = decoder as? JsonDecoder ?: return GroupPlanRef.serializer().deserialize(decoder)
+        val element = json.decodeJsonElement()
+        return if (element is JsonPrimitive) GroupPlanRef(nuPlano = element.content)
+        else json.json.decodeFromJsonElement(GroupPlanRef.serializer(), element)
+    }
+}
 
 /** `GET parametros?tipo=`: limite, planos permitidos e faixas (CT7). */
 @Serializable
 data class GroupParameters(
     val tipo: GroupType = GroupType.GRUPO,
     val limiteIntegrantes: Int,
-    /** `nuPlano` do Plano Família. */
-    val planoFamilia: String? = null,
-    /** `nuPlano` dos planos permitidos. O CT7 devolve só o código: nome e valor vêm do catálogo. */
-    val planosPermitidos: List<String> = emptyList(),
+    /** O Plano Família (`coPlano`, `nuPlano`, nome e valor em reais). */
+    @Serializable(with = GroupPlanRefLenientSerializer::class)
+    val planoFamilia: GroupPlanRef? = null,
+    /** Planos permitidos no grupo. Franquia e demais detalhes vêm do catálogo da linha. */
+    val planosPermitidos: List<@Serializable(with = GroupPlanRefLenientSerializer::class) GroupPlanRef> = emptyList(),
     val faixas: List<GroupTier> = emptyList(),
     val planosTitularExigidos: List<String> = emptyList(),
     val titular: GroupCreatorCheck? = null,
@@ -221,13 +254,68 @@ data class GroupRechargeRequest(
     val itens: List<GroupRechargeItem>,
 )
 
-/** Resposta da recarga avulsa (vem do combo-chips). Os campos são opcionais até o Swagger fechar. */
+/**
+ * Resposta da recarga avulsa. [status]: `APROVADA`, `RECUSADA` ou `AGUARDANDO_PAGAMENTO`.
+ * Acompanhar cada linha pelo histórico (rota 9), localizando `coPagamento == paymentId`.
+ */
 @Serializable
 data class GroupRechargeResult(
     @Serializable(with = FlexibleStringSerializer::class) val paymentId: String? = null,
     @Serializable(with = FlexibleStringSerializer::class) val coPagamento: String? = null,
+    val formaPagamento: String? = null,
     val status: String? = null,
     val valorTotal: Double? = null,
+    val itens: List<GroupRechargeResultItem> = emptyList(),
+)
+
+/** [statusRecarga]: `PENDENTE`, `EM_PROCESSAMENTO`, `REALIZADA`, `FALHOU` ou `NAO_REALIZADA`. */
+@Serializable
+data class GroupRechargeResultItem(
+    @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
+    val planoId: Int? = null,
+    val nuPlano: String? = null,
+    val noPlano: String? = null,
+    val valor: Double? = null,
+    val desconto: Double? = null,
+    val statusRecarga: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val nsu: String? = null,
+)
+
+/** Item de `GET :id/historico`: uma cobrança (programada ou avulsa) do grupo. Valores em reais. */
+@Serializable
+data class GroupCharge(
+    @Serializable(with = FlexibleStringSerializer::class) val coPagamento: String,
+    val dtCobranca: String? = null,
+    val vlTotal: Double? = null,
+    val status: String? = null,
+    val cartaoFinal: String? = null,
+    val itens: List<GroupChargeItem> = emptyList(),
+)
+
+/** [status] por linha: `pending`, `processing`, `recharge_done`, `recharge_failed` ou `charge_declined`. */
+@Serializable
+data class GroupChargeItem(
+    @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
+    val coPlano: Int? = null,
+    val vlPlano: Double? = null,
+    val vlDesconto: Double? = null,
+    val status: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val nsu: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val erro: String? = null,
+)
+
+/**
+ * `POST :id/recorrencia/pix`. [valor] em CENTAVOS. Com [pixJaGerado] = `true` já existe um PIX válido
+ * e [codigo]/[qrCodeUrl] vêm `null`: o app precisa guardar o código da primeira geração.
+ */
+@Serializable
+data class GroupPix(
+    val pixId: String? = null,
+    val codigo: String? = null,
+    val qrCodeUrl: String? = null,
+    val expiraEm: String? = null,
+    val valor: Int? = null,
+    val pixJaGerado: Boolean = false,
 )
 
 /**
