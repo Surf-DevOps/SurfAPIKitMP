@@ -58,6 +58,10 @@ data class GroupRecurrence(
     val tentativas: Int = 0,
     /** Só em `GET :id/recorrencia`: id do cartão. */
     val cartao: String? = null,
+    /** Cartão recusado no mês: o motor libera pagar o pendente por PIX (rota `recorrencia/pix`). */
+    val podePagarPix: Boolean = false,
+    /** Valor pendente em CENTAVOS (diferente dos planos, que vêm em reais). */
+    val valorPendente: Int? = null,
 ) {
     val isActive: Boolean get() = status.uppercase() in setOf("ACTIVE", "ATIVA")
     /** Cobrança recusada até esgotar as tentativas: volta a valer com a troca de cartão (CT8). */
@@ -78,6 +82,7 @@ data class GroupAdminSummary(
 @Serializable
 data class GroupPlanRef(
     val coPlano: Int? = null,
+    val nuPlano: String? = null,
     val nome: String? = null,
     val valor: Double? = null,
 )
@@ -104,7 +109,10 @@ data class GroupMember(
     @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
     val nome: String? = null,
     val titular: Boolean = false,
+    /** Plano da linha no grupo: o que a programada cobra. */
     val plano: GroupPlanRef? = null,
+    /** Plano atual da linha, só informativo. */
+    val planoLinha: GroupPlanRef? = null,
     val planoFamilia: Boolean = false,
     val dtInclusao: String? = null,
 )
@@ -143,15 +151,17 @@ data class GroupTier(val linhas: Int, val total: Double, val valorPorLinha: Doub
 @Serializable
 data class GroupCreatorCheck(val podeCriar: Boolean = true, val motivo: String? = null)
 
-/** `GET parametros?tipo=`: limite, planos permitidos e faixas (CT7). */
+/**
+ * `GET parametros?tipo=`: limite, planos permitidos e faixas (CT7). O spec-mobile já traduz o
+ * `nuPlano` do motor para o plano do BSS (com `coPlano`, nome e valor em reais); o Plano Família
+ * também vem em [planosPermitidos].
+ */
 @Serializable
 data class GroupParameters(
     val tipo: GroupType = GroupType.GRUPO,
     val limiteIntegrantes: Int,
-    /** `nuPlano` do Plano Família. */
-    val planoFamilia: String? = null,
-    /** `nuPlano` dos planos permitidos. O CT7 devolve só o código: nome e valor vêm do catálogo. */
-    val planosPermitidos: List<String> = emptyList(),
+    val planoFamilia: GroupPlanRef? = null,
+    val planosPermitidos: List<GroupPlanRef> = emptyList(),
     val faixas: List<GroupTier> = emptyList(),
     val planosTitularExigidos: List<String> = emptyList(),
     val titular: GroupCreatorCheck? = null,
@@ -221,14 +231,36 @@ data class GroupRechargeRequest(
     val itens: List<GroupRechargeItem>,
 )
 
-/** Resposta da recarga avulsa (vem do combo-chips). Os campos são opcionais até o Swagger fechar. */
+/** Linha da recarga avulsa. [statusRecarga]: PENDENTE, EM_PROCESSAMENTO, REALIZADA, FALHOU ou NAO_REALIZADA. */
+@Serializable
+data class GroupRechargeResultItem(
+    @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
+    val planoId: Int? = null,
+    val nuPlano: String? = null,
+    val noPlano: String? = null,
+    val valor: Double? = null,
+    val desconto: Double? = null,
+    val statusRecarga: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val nsu: String? = null,
+)
+
+/**
+ * Resposta da recarga avulsa. [status]: APROVADA, RECUSADA ou AGUARDANDO_PAGAMENTO (cartão
+ * recusado costuma vir como erro 4219). O andamento de cada linha se acompanha pelo histórico,
+ * procurando `coPagamento == paymentId`.
+ */
 @Serializable
 data class GroupRechargeResult(
     @Serializable(with = FlexibleStringSerializer::class) val paymentId: String? = null,
-    @Serializable(with = FlexibleStringSerializer::class) val coPagamento: String? = null,
+    val formaPagamento: String? = null,
     val status: String? = null,
     val valorTotal: Double? = null,
-)
+    val itens: List<GroupRechargeResultItem> = emptyList(),
+) {
+    val isApproved: Boolean get() = status.equals("APROVADA", ignoreCase = true)
+    val isPending: Boolean get() = status.equals("AGUARDANDO_PAGAMENTO", ignoreCase = true)
+    val isDeclined: Boolean get() = status.equals("RECUSADA", ignoreCase = true)
+}
 
 /**
  * `POST :id/recorrencia` (E20, mesma regra da individual):

@@ -11,9 +11,12 @@ import kotlin.coroutines.cancellation.CancellationException
  * Rotas de Grupo e Família do spec-mobile (`v1/grupos`). Todas recebem o `msisdn` de quem chama
  * (o número da sessão): na query nas consultas e exclusões, no corpo nas demais.
  *
- * Erros de regra do combo-chips chegam como 4000 + código (ex.: 4204, titular fora do Plano
- * Família, R16). Os do próprio spec-mobile: 401 grupo não encontrado, 402 só o titular,
- * 403 não é integrante, 404 sem programada, 406 sem cartão cadastrado, 498 serviço fora.
+ * Erro de negócio: HTTP 400 com o código em `erro` (decidir pelo código, não pelo status HTTP).
+ * Os do próprio spec-mobile: 601 grupo ou linha não encontrado, 602 só o titular, 603 não faz
+ * parte do grupo, 604 sem programada, 605 erro na programada/PIX, 606 titular sem cartão,
+ * 607 número não cadastrado, 608 Grupo e Família indisponível para a operadora, 609 nada a pagar
+ * por PIX, 303 PIX já pendente, 698 serviço indisponível, 699 erro inesperado. Os do combo-chips
+ * chegam como 4000 + código (ex.: 4204 titular fora do Plano Família, 4219 pagamento recusado).
  */
 
 /** Envelope padrão do spec-mobile. */
@@ -27,7 +30,14 @@ data class GroupResponse<T>(
 
 private const val BASE = "spec-mobile/v1/grupos"
 
-internal data class GroupEndpoint(override val path: String, override val method: HttpMethod) : Endpoint
+internal data class GroupEndpoint(
+    override val path: String,
+    override val method: HttpMethod,
+    private val extraHeaders: Map<String, String> = emptyMap(),
+) : Endpoint {
+    override val headers: Map<String, String>
+        get() = mapOf("Content-Type" to "application/json", "Accept" to "application/json") + extraHeaders
+}
 
 private fun caller(msisdn: String) = mapOf<String, Any?>("msisdn" to msisdn)
 
@@ -104,10 +114,23 @@ suspend fun SurfApiKit.removeGroupMember(msisdn: String, groupId: String, member
 
 // ─── Recarga avulsa ──────────────────────────────────────────────────────────
 
-/** Recarga avulsa no cartão do titular (só Grupo, Q14). */
+/**
+ * Recarga avulsa no cartão do titular (só Grupo, Q14).
+ *
+ * [idempotencyKey] vai no header `x-idempotency-key`: gere UM UUID por compra (por exemplo, ao
+ * abrir a tela de pagamento) e reaproveite nas novas tentativas da mesma compra, para uma nova
+ * tentativa não cobrar duas vezes.
+ */
 @Throws(ApiError::class, CancellationException::class)
-suspend fun SurfApiKit.rechargeGroup(groupId: String, request: GroupRechargeRequest): GroupResponse<GroupRechargeResult> =
-    client.send(GroupEndpoint("$BASE/$groupId/recarga-avulsa", HttpMethod.Post), body = request)
+suspend fun SurfApiKit.rechargeGroup(
+    groupId: String,
+    request: GroupRechargeRequest,
+    idempotencyKey: String,
+): GroupResponse<GroupRechargeResult> =
+    client.send(
+        GroupEndpoint("$BASE/$groupId/recarga-avulsa", HttpMethod.Post, mapOf("x-idempotency-key" to idempotencyKey)),
+        body = request,
+    )
 
 // ─── Programada do grupo ─────────────────────────────────────────────────────
 
