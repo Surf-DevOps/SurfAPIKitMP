@@ -51,4 +51,44 @@ class GroupModelsTest {
         val out = json.encodeToString(ActivateGroupRecurrenceRequest.serializer(), ActivateGroupRecurrenceRequest("5513920074354", "c1"))
         assertEquals("""{"msisdn":"5513920074354","cardId":"c1"}""", out)
     }
+
+    @Test
+    fun `parametros com planos como objeto`() {
+        val body = """{"sucesso":0,"resultado":{"tipo":"FAMILIA","limiteIntegrantes":5,
+            "planoFamilia":{"coPlano":101,"nuPlano":"9001","nome":"Plano Família 70GB","valor":59.9},
+            "planosPermitidos":[{"coPlano":101,"nuPlano":"9001","nome":"Plano Família 70GB","valor":59.9}],
+            "faixas":[{"linhas":2,"total":99.9,"valorPorLinha":49.95}],"planosTitularExigidos":["9001"],
+            "titular":{"podeCriar":true,"motivo":null}},"transaction":{"globalTransactionId":"g"}}"""
+        val params = json.decodeFromString<GroupResponse<GroupParameters>>(body).resultado
+        assertEquals("9001", params.planoFamilia?.nuPlano)
+        assertEquals(101, params.planosPermitidos.single().coPlano)
+        assertEquals(9990, params.faixas.single().total.toCents())
+        assertTrue(params.titular!!.podeCriar)
+    }
+
+    @Test
+    fun `programada com pix pendente em centavos`() {
+        val body = """{"status":"PAUSED","proximaRecarga":null,"diaCobranca":10,"tentativas":3,"podePagarPix":true,"valorPendente":7980}"""
+        val rec = json.decodeFromString<GroupRecurrence>(body)
+        assertTrue(rec.isPaused)
+        assertTrue(rec.podePagarPix)
+        assertEquals(7980, rec.valorPendente)
+    }
+
+    @Test
+    fun `recarga avulsa aguardando pagamento com itens`() {
+        val body = """{"paymentId":"pay_abc","formaPagamento":"CARTAO","status":"AGUARDANDO_PAGAMENTO","valorTotal":79.8,
+            "itens":[{"msisdn":5511988880000,"planoId":88,"nuPlano":"0450","noPlano":"Plano 15GB","valor":39.9,"desconto":0,"statusRecarga":"PENDENTE","nsu":null}]}"""
+        val result = json.decodeFromString<GroupRechargeResult>(body)
+        assertTrue(result.isPending)
+        assertFalse(result.isApproved)
+        assertEquals("5511988880000", result.itens.single().msisdn)
+    }
+
+    @Test
+    fun `recarga avulsa manda o header de idempotencia`() {
+        val endpoint = GroupEndpoint("x", io.github.surfdevops.surfapikit.core.HttpMethod.Post, mapOf("x-idempotency-key" to "k1"))
+        assertEquals("k1", endpoint.headers["x-idempotency-key"])
+        assertEquals("application/json", endpoint.headers["Content-Type"])
+    }
 }

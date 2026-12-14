@@ -266,7 +266,11 @@ data class GroupRechargeResult(
     val status: String? = null,
     val valorTotal: Double? = null,
     val itens: List<GroupRechargeResultItem> = emptyList(),
-)
+) {
+    val isApproved: Boolean get() = status.equals("APROVADA", ignoreCase = true)
+    val isPending: Boolean get() = status.equals("AGUARDANDO_PAGAMENTO", ignoreCase = true)
+    val isDeclined: Boolean get() = status.equals("RECUSADA", ignoreCase = true)
+}
 
 /** [statusRecarga]: `PENDENTE`, `EM_PROCESSAMENTO`, `REALIZADA`, `FALHOU` ou `NAO_REALIZADA`. */
 @Serializable
