@@ -138,6 +138,14 @@ suspend fun SurfApiKit.rechargeGroup(
 suspend fun SurfApiKit.getGroupRecurrence(msisdn: String, groupId: String): GroupResponse<GroupRecurrence> =
     client.send(GroupEndpoint("$BASE/$groupId/recorrencia", HttpMethod.Get), query = caller(msisdn))
 
+/**
+ * Cancela a programada sem excluir o grupo (`DELETE v1/grupos/:id/recorrencia`, só o titular;
+ * 204). O grupo continua, sem recorrência, e pode ganhar uma nova programada depois.
+ */
+@Throws(ApiError::class, CancellationException::class)
+suspend fun SurfApiKit.cancelGroupRecurrence(msisdn: String, groupId: String) =
+    client.sendVoid(GroupEndpoint("$BASE/$groupId/recorrencia", HttpMethod.Delete), query = caller(msisdn))
+
 /** Integrantes que já têm programada individual: só informativo (R5/R14). */
 @Throws(ApiError::class, CancellationException::class)
 suspend fun SurfApiKit.getGroupConflictingRecurrences(
