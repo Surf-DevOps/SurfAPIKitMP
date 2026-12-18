@@ -4,7 +4,6 @@ import io.github.surfdevops.surfapikit.SurfApiKit
 import io.github.surfdevops.surfapikit.core.ApiError
 import io.github.surfdevops.surfapikit.core.Endpoint
 import io.github.surfdevops.surfapikit.core.HttpMethod
-import io.github.surfdevops.surfapikit.features.consult.consolidatedquery.ConsolidatedQuerySuccess
 import kotlinx.serialization.Serializable
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -28,6 +27,12 @@ object GroupErrorCode {
     const val NUMBER_NOT_REGISTERED = 607
     const val UNAVAILABLE_FOR_OPERATOR = 608
     const val NOTHING_TO_PAY_WITH_PIX = 609
+    /** O plano está fora do portfólio da linha. */
+    const val PLAN_NOT_AVAILABLE = 610
+    /** "Avisar titular": a renovação está em dia. */
+    const val RENEWAL_UP_TO_DATE = 611
+    /** "Avisar titular": já avisou nas últimas 24h. */
+    const val OWNER_ALREADY_NOTIFIED = 612
     const val SERVICE_UNAVAILABLE = 698
     const val UNEXPECTED = 699
     const val PIX_ALREADY_PENDING = 303
@@ -67,6 +72,14 @@ private fun caller(msisdn: String) = mapOf<String, Any?>("msisdn" to msisdn)
 
 // ─── Consultas ───────────────────────────────────────────────────────────────
 
+/**
+ * Se a operadora tem o Grupo e a Família habilitados (não depende da linha nem de login). Erro 698 é
+ * falha momentânea: não significa desabilitado.
+ */
+@Throws(ApiError::class, CancellationException::class)
+suspend fun SurfApiKit.getGroupAvailability(coMvno: Int): GroupResponse<GroupAvailability> =
+    client.send(GroupEndpoint("$BASE/disponibilidade", HttpMethod.Get), query = mapOf("coMvno" to coMvno))
+
 /** "Grupos cadastrados": abas Administrador e Integrante. */
 @Throws(ApiError::class, CancellationException::class)
 suspend fun SurfApiKit.getGroupLinks(msisdn: String): GroupResponse<GroupLinks> =
@@ -77,9 +90,24 @@ suspend fun SurfApiKit.getGroupLinks(msisdn: String): GroupResponse<GroupLinks> 
 suspend fun SurfApiKit.getGroup(msisdn: String, groupId: String): GroupResponse<GroupDetail> =
     client.send(GroupEndpoint("$BASE/$groupId", HttpMethod.Get), query = caller(msisdn))
 
+/**
+ * Regras da operadora para o tipo. Os `planosPermitidos` são os que a linha pode contratar: a de quem
+ * chama ou, com [memberMsisdn], a do integrante (precisa ser da mesma operadora).
+ */
 @Throws(ApiError::class, CancellationException::class)
-suspend fun SurfApiKit.getGroupParameters(msisdn: String, type: GroupType = GroupType.GRUPO): GroupResponse<GroupParameters> =
-    client.send(GroupEndpoint("$BASE/parametros", HttpMethod.Get), query = caller(msisdn) + ("tipo" to type.name))
+suspend fun SurfApiKit.getGroupParameters(
+    msisdn: String,
+    type: GroupType = GroupType.GRUPO,
+    memberMsisdn: String? = null,
+): GroupResponse<GroupParameters> =
+    client.send(
+        GroupEndpoint("$BASE/parametros", HttpMethod.Get),
+        query = buildMap {
+            putAll(caller(msisdn))
+            put("tipo", type.name)
+            memberMsisdn?.let { put("msisdnIntegrante", it) }
+        },
+    )
 
 /** Valida o número do integrante enquanto o titular digita (E7). */
 @Throws(ApiError::class, CancellationException::class)
@@ -112,6 +140,14 @@ suspend fun SurfApiKit.deleteGroup(msisdn: String, groupId: String) =
 @Throws(ApiError::class, CancellationException::class)
 suspend fun SurfApiKit.leaveGroup(msisdn: String, groupId: String) =
     client.sendVoid(GroupEndpoint("$BASE/$groupId/sair", HttpMethod.Post), body = CallerRequest(msisdn))
+
+/**
+ * O integrante avisa o titular por SMS que a renovação falhou ("Avisar titular"). Erros: 611 (a
+ * renovação está em dia) e 612 (já avisou nas últimas 24h).
+ */
+@Throws(ApiError::class, CancellationException::class)
+suspend fun SurfApiKit.notifyGroupOwner(msisdn: String, groupId: String): GroupResponse<GroupOwnerNotice> =
+    client.send(GroupEndpoint("$BASE/$groupId/avisar-titular", HttpMethod.Post), body = CallerRequest(msisdn))
 
 @Throws(ApiError::class, CancellationException::class)
 suspend fun SurfApiKit.addGroupMember(groupId: String, request: AddGroupMemberRequest): GroupResponse<GroupRecord> =
@@ -175,13 +211,13 @@ suspend fun SurfApiKit.getGroupHistory(
         ),
     )
 
-/** Consumo de um integrante, para o titular: a mesma resposta da tela de saldo e consumo. */
+/** Consumo de um integrante, visto pelo titular (E14): o `detalhe_consumo` que ele vê na própria home. */
 @Throws(ApiError::class, CancellationException::class)
 suspend fun SurfApiKit.getGroupMemberConsumption(
     msisdn: String,
     groupId: String,
     memberMsisdn: String,
-): GroupResponse<ConsolidatedQuerySuccess.Resultado> =
+): GroupResponse<GroupConsumption> =
     client.send(GroupEndpoint("$BASE/$groupId/membros/$memberMsisdn/consumo", HttpMethod.Get), query = caller(msisdn))
 
 // ─── Programada do grupo ─────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 package io.github.surfdevops.surfapikit.features.group
 
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
@@ -127,8 +128,9 @@ data class GroupValues(
 )
 
 /**
- * `GET :id`. Para o titular vêm [integrantes], [valores] e [cartaoProgramada]; para o integrante,
- * só [minhaLinha] (E12).
+ * `GET :id`. Titular e integrante veem o grupo inteiro: [titular], [integrantes] e [valores] (decisão do
+ * produto de 17/12, substitui a E12). [cartaoProgramada] vem só para o titular; [minhaLinha], só para o
+ * integrante.
  */
 @Serializable
 data class GroupDetail(
@@ -142,6 +144,14 @@ data class GroupDetail(
     val valores: GroupValues? = null,
     val integrantes: List<GroupMember> = emptyList(),
     val minhaLinha: GroupMember? = null,
+    val titular: GroupOwner? = null,
+)
+
+/** Quem administra o grupo, para os dois papéis. [nome] vem do cadastro do cliente e pode faltar. */
+@Serializable
+data class GroupOwner(
+    @Serializable(with = FlexibleStringSerializer::class) val msisdn: String? = null,
+    val nome: String? = null,
 )
 
 @Serializable
@@ -288,13 +298,18 @@ data class GroupRechargeResultItem(
 /** Item de `GET :id/historico`: uma cobrança (programada ou avulsa) do grupo. Valores em reais. */
 @Serializable
 data class GroupCharge(
-    @Serializable(with = FlexibleStringSerializer::class) val coPagamento: String,
+    @Serializable(with = FlexibleStringSerializer::class) val coPagamento: String? = null,
     val dtCobranca: String? = null,
     val vlTotal: Double? = null,
     val status: String? = null,
-    val cartaoFinal: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val cartaoFinal: String? = null,
     val itens: List<GroupChargeItem> = emptyList(),
-)
+) {
+    /** O cartão não aprovou: nada foi cobrado. A recusa vem no status da cobrança ou no de cada linha. */
+    val isDeclined: Boolean
+        get() = status.equals(CHARGE_DECLINED, ignoreCase = true) ||
+            itens.isNotEmpty() && itens.all { it.status.equals(CHARGE_DECLINED, ignoreCase = true) }
+}
 
 /** [status] por linha: `pending`, `processing`, `recharge_done`, `recharge_failed` ou `charge_declined`. */
 @Serializable
@@ -349,4 +364,56 @@ data class GroupConflictingRecurrence(
     @Serializable(with = FlexibleStringSerializer::class) val msisdn: String,
     val strategy_type: String? = null,
     val status: String? = null,
+)
+
+// Fora da classe: um `companion` privado numa @Serializable derruba a leitura no Android (IllegalAccessError).
+private const val CHARGE_DECLINED = "charge_declined"
+
+/**
+ * `GET :id/membros/:msisdn/consumo`: mesmo formato do `detalhe_consumo` da home. Dados em MB e voz em
+ * minutos; os campos `consumo*` são o que RESTA da franquia, e os `*Atribuido`, o total.
+ */
+@Serializable
+data class GroupConsumption(
+    val qtVozAtribuido: Double? = null,
+    val consumoVoz: Double? = null,
+    val qtDadoAtribuido: Double? = null,
+    val consumoDado: Double? = null,
+    val qtSmsAtribuido: Double? = null,
+    val consumoSms: Double? = null,
+    val dtPlano: String? = null,
+    val dtExpiracao: String? = null,
+    /** Plano atual da linha, igual ao da home: separa a internet do plano do bônus de portabilidade. */
+    @SerialName("detalhe_plano") val detalhePlano: GroupLinePlan? = null,
+) {
+    /** A linha não tem saldo para mostrar (nunca recarregou, por exemplo). */
+    val isEmpty: Boolean get() = consumoDado == null && consumoVoz == null && consumoSms == null
+}
+
+/** `detalhe_plano` do consumo do integrante: franquias do plano e os bônus (MB, minutos, SMS). */
+@Serializable
+data class GroupLinePlan(
+    val noPlano: String? = null,
+    val nuPlano: String? = null,
+    val qtDado: Double? = null,
+    val dadoPortabilidade: Int? = null,
+    val vozPortabilidade: Int? = null,
+    val smsPortabilidade: Int? = null,
+    val dadoRecorrencia: Int? = null,
+)
+
+/** Resposta de `POST :id/avisar-titular`. */
+@Serializable
+data class GroupOwnerNotice(val sent: Boolean = false)
+
+/** Um dos fluxos em `GET disponibilidade`. [motivo]: `SEM_PARAMETRIZACAO` quando desabilitado. */
+@Serializable
+data class GroupFlowAvailability(val habilitado: Boolean, val motivo: String? = null)
+
+/** `GET disponibilidade?coMvno=`: os fluxos habilitados na operadora. */
+@Serializable
+data class GroupAvailability(
+    val coMvno: Int? = null,
+    val grupo: GroupFlowAvailability,
+    val familia: GroupFlowAvailability,
 )
