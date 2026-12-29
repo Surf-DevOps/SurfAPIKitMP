@@ -159,8 +159,9 @@ class ApiClient internal constructor(
 
     /**
      * Performs a single refresh against the refresh endpoint using the bare client.
-     * iOS parity: a non-2xx response means the refresh token is dead -> clear the store so
-     * the app falls into login; a transport error returns null WITHOUT clearing (transient).
+     * iOS parity: only 401/403 mean the refresh token is dead -> clear the store so the app
+     * falls into login. Any other failure (5xx, gateway, transport) is transient and returns
+     * null WITHOUT clearing: a 502 must not log the user out.
      *
      * All store mutations are COMPARE-AND-SET against [refreshToken]: we only write/clear if
      * the store still holds the exact token this call started with. A concurrent login (or
@@ -184,7 +185,7 @@ class ApiClient internal constructor(
             if (!resp.isSuccessful) {
                 // Only clear if THIS token is the one still in the store (it's the dead one).
                 // runCatching: EncryptedSharedPreferences writes can throw on keystore failure.
-                if (tokenStore.refreshToken == refreshToken) {
+                if (isRefreshTokenRejected(resp.code) && tokenStore.refreshToken == refreshToken) {
                     runCatching { tokenStore.clear() }
                 }
                 return null
@@ -382,6 +383,9 @@ internal fun joinUrl(baseUrl: String, path: String): String {
 }
 
 private fun ensureTrailingSlash(url: String): String = if (url.endsWith("/")) url else "$url/"
+
+/** Só estes status significam "este refresh token não vale mais". */
+internal fun isRefreshTokenRejected(status: Int): Boolean = status == 401 || status == 403
 
 internal data class BearerTokensLite(val accessToken: String, val refreshToken: String)
 
